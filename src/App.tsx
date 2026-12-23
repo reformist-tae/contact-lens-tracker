@@ -3,229 +3,264 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
-import { AppState, AppSettings, DailyLog, PairSession } from './types';
-import { loadAppState, saveAppState, getLocalDateString } from './utils/storage';
+import { useEffect, useRef, useState } from 'react';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { Capacitor } from '@capacitor/core';
+import { CalendarCheck, ChartNoAxesColumn, Layers, Settings } from 'lucide-react';
+import { AppSettings, AppState, DailyLog, LogEntry, PairSession } from './types';
+import { loadAppState, saveAppState } from './utils/storage';
+import { formatDate, toDateStr } from './utils/dates';
+import { sessionForDate } from './utils/wear';
 import { triggerCelebration } from './utils/confetti';
-import { AndroidStatusBar } from './components/AndroidStatusBar';
-import { Navbar } from './components/Navbar';
-import { PushNotificationBanner } from './components/PushNotificationBanner';
-import { ActivePairCard } from './components/ActivePairCard';
-import { CalendarView } from './components/CalendarView';
-import { BoxInventoryCard } from './components/BoxInventoryCard';
-import { DailyCheckinModal } from './components/DailyCheckinModal';
-import { SettingsModal } from './components/SettingsModal';
+import {
+  cancelNotification,
+  initNotificationChannel,
+  requestNotificationPermission,
+  scheduleNotification,
+} from './utils/notifications';
+import { Hero } from './components/Hero';
+import { TodayPrompt } from './components/TodayPrompt';
+import { Calendar } from './components/Calendar';
+import { Supply } from './components/Supply';
+import { PairsView } from './components/PairsView';
+import { StatsView } from './components/StatsView';
+import { SettingsView } from './components/SettingsView';
+import { LogSheet } from './components/LogSheet';
+
+const TABS = [
+  { id: 'today', label: 'Today', Icon: CalendarCheck },
+  { id: 'pairs', label: 'Pairs', Icon: Layers },
+  { id: 'stats', label: 'Stats', Icon: ChartNoAxesColumn },
+  { id: 'settings', label: 'Settings', Icon: Settings },
+] as const;
+
+type Tab = (typeof TABS)[number]['id'];
+
+// Today's date, kept current if the app is left open overnight.
+function useToday(): string {
+  const [today, setToday] = useState(() => toDateStr());
+  useEffect(() => {
+    const refresh = () => setToday(toDateStr());
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    const timer = setInterval(refresh, 60_000);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+      clearInterval(timer);
+    };
+  }, []);
+  return today;
+}
 
 export default function App() {
   const [state, setState] = useState<AppState>(() => loadAppState());
-  
-  // Modals and simulated notification state
-  const [showPushBanner, setShowPushBanner] = useState(false);
-  const [checkinModalDate, setCheckinModalDate] = useState<string | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
+  const [tab, setTab] = useState<Tab>('today');
+  const [sheetDate, setSheetDate] = useState<string | null>(null);
+  const today = useToday();
 
-  // Auto-save state changes
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const notificationsInitialized = useRef(false);
+  const settingsEffectFirstRun = useRef(true);
+
   useEffect(() => {
     saveAppState(state);
   }, [state]);
 
-  // Check on startup if today's check-in has been logged
   useEffect(() => {
-    const today = getLocalDateString();
-    if (!state.logs[today] && state.settings.pushNotificationsEnabled) {
-      // Small delay to simulate push notification arriving in morning
-      const timer = setTimeout(() => {
-        setShowPushBanner(true);
-      }, 800);
-      return () => clearTimeout(timer);
-    }
+    if (!Capacitor.isNativePlatform()) return;
+    if (notificationsInitialized.current) return;
+    notificationsInitialized.current = true;
+
+    const init = async () => {
+      await initNotificationChannel();
+      const granted = await requestNotificationPermission();
+      const { pushNotificationsEnabled, reminderTime } = stateRef.current.settings;
+      if (granted && pushNotificationsEnabled) {
+        const [hour, minute] = reminderTime.split(':').map(Number);
+        await scheduleNotification(hour, minute);
+      }
+    };
+    init();
+
+    // Tapping the reminder, or receiving it with the app open, opens today's log.
+    const promptForToday = () => {
+      const date = toDateStr();
+      if (!stateRef.current.logs[date]) {
+        setTab('today');
+        setSheetDate(date);
+      }
+    };
+    const tapListener = LocalNotifications.addListener('localNotificationActionPerformed', promptForToday);
+    const foregroundListener = LocalNotifications.addListener('localNotificationReceived', promptForToday);
+
+    return () => {
+      tapListener.then(h => h.remove());
+      foregroundListener.then(h => h.remove());
+    };
   }, []);
 
-  const activePair = state.sessions.find(s => s.id === state.activePairId);
+  useEffect(() => {
+    if (settingsEffectFirstRun.current) {
+      settingsEffectFirstRun.current = false;
+      return;
+    }
+    if (!Capacitor.isNativePlatform()) return;
+    if (state.settings.pushNotificationsEnabled) {
+      const [hour, minute] = state.settings.reminderTime.split(':').map(Number);
+      scheduleNotification(hour, minute);
+    } else {
+      cancelNotification();
+    }
+  }, [state.settings.pushNotificationsEnabled, state.settings.reminderTime]);
 
-  // Save or update a daily log
-  const handleSaveLog = (
-    dateStr: string,
-    worn: boolean,
-    pairId: string | null,
-    isNewPair: boolean,
-    notes?: string
-  ) => {
+  const saveLog = ({ date, worn, newPair, notes }: LogEntry) => {
     setState(prev => {
-      let updatedSessions = [...prev.sessions];
-      let updatedBox = { ...prev.currentBox };
-      let finalPairId = pairId;
+      let sessions = prev.sessions;
+      let box = prev.currentBox;
+      let activePairId = prev.activePairId;
+      let logs = prev.logs;
+      let pairId: string | null;
 
-      // If user indicated starting a fresh pair from box
-      if (worn && isNewPair) {
-        // Complete current active pair if exists
-        updatedSessions = updatedSessions.map(s => {
-          if (s.status === 'active') {
-            return { ...s, status: 'completed' as const, endDate: dateStr };
-          }
-          return s;
-        });
-
-        // Decrement box remaining count
-        const nextPairNumInBox = Math.min(6, (prev.currentBox.totalPairs - prev.currentBox.remainingPairs) + 1);
-        updatedBox.remainingPairs = Math.max(0, updatedBox.remainingPairs - 1);
-
-        // Create new active session
-        const newSessionId = `pair_${Date.now()}`;
-        const newSession: PairSession = {
-          id: newSessionId,
-          name: `Pair #${prev.sessions.length + 1}`,
-          pairNumberInBox: nextPairNumInBox,
-          boxId: updatedBox.id,
-          startDate: dateStr,
+      if (worn && newPair) {
+        const id = `pair_${Date.now()}`;
+        const session: PairSession = {
+          id,
+          pairNumberInBox: Math.min(box.totalPairs, box.totalPairs - box.remainingPairs + 1),
+          boxId: box.id,
+          startDate: date,
           endDate: null,
-          status: 'active'
+          status: 'active',
         };
+        sessions = [
+          ...sessions.map(s => (s.status === 'active' ? { ...s, status: 'completed' as const, endDate: date } : s)),
+          session,
+        ];
+        box = { ...box, remainingPairs: Math.max(0, box.remainingPairs - 1) };
 
-        updatedSessions.push(newSession);
-        finalPairId = newSessionId;
+        // If the new pair is being backdated, days already logged after it move across too.
+        if (activePairId) {
+          const moved: Record<string, DailyLog> = {};
+          for (const log of Object.values(logs) as DailyLog[]) {
+            moved[log.date] = log.date > date && log.pairId === activePairId ? { ...log, pairId: id } : log;
+          }
+          logs = moved;
+        }
+        activePairId = id;
+        pairId = id;
+      } else {
+        // Keep a day with the pair it already belongs to; never pull an old day onto the current pair.
+        pairId = prev.logs[date]?.pairId ?? sessionForDate(prev, date)?.id ?? prev.activePairId;
       }
-
-      const newLog: DailyLog = {
-        date: dateStr,
-        worn,
-        pairId: worn ? finalPairId : (activePair ? activePair.id : null),
-        notes
-      };
 
       return {
         ...prev,
-        currentBox: updatedBox,
-        activePairId: worn && isNewPair && finalPairId ? finalPairId : prev.activePairId,
-        sessions: updatedSessions,
-        logs: {
-          ...prev.logs,
-          [dateStr]: newLog
-        },
-        lastCheckinDate: getLocalDateString()
+        sessions,
+        currentBox: box,
+        activePairId,
+        logs: { ...logs, [date]: { date, worn, pairId, notes } },
+        lastCheckinDate: toDateStr(),
       };
+    });
+    if (worn && newPair) triggerCelebration();
+  };
+
+  const clearLog = (date: string) => {
+    setState(prev => {
+      const { [date]: _removed, ...logs } = prev.logs;
+      return { ...prev, logs };
     });
   };
 
-  // Quick answers from Push Banner
-  const handleBannerYesExisting = () => {
-    const today = getLocalDateString();
-    handleSaveLog(today, true, state.activePairId, false);
-    setShowPushBanner(false);
-  };
-
-  const handleBannerYesNew = () => {
-    const today = getLocalDateString();
-    handleSaveLog(today, true, null, true);
-    setShowPushBanner(false);
-    triggerCelebration();
-  };
-
-  const handleBannerNo = () => {
-    const today = getLocalDateString();
-    handleSaveLog(today, false, state.activePairId, false, 'Resting eyes / glasses');
-    setShowPushBanner(false);
-  };
-
-  // Start new box of contacts (6 pairs)
-  const handleStartNewBox = () => {
-    const today = getLocalDateString();
+  const startNewBox = () => {
     setState(prev => ({
       ...prev,
       currentBox: {
         id: `box_${Date.now()}`,
-        name: `${prev.settings.lensBrand} (6-Pack)`,
+        name: `${prev.settings.lensBrand || 'Contact lenses'} (6-Pack)`,
         totalPairs: 6,
         remainingPairs: 6,
-        openedDate: today
+        openedDate: toDateStr(),
       },
-      dismissedLowStockAlert: false
+      dismissedLowStockAlert: false,
     }));
-    triggerCelebration();
   };
 
-  const handleSaveSettings = (newSettings: AppSettings) => {
+  const adjustBoxCount = (delta: number) => {
     setState(prev => ({
       ...prev,
-      settings: newSettings,
       currentBox: {
         ...prev.currentBox,
-        name: prev.currentBox.name.replace(/^.*(?=\s\(6-Pack\))/, newSettings.lensBrand)
-      }
+        remainingPairs: Math.min(prev.currentBox.totalPairs, Math.max(0, prev.currentBox.remainingPairs + delta)),
+      },
+    }));
+  };
+
+  const saveSettings = (settings: AppSettings) => {
+    setState(prev => ({
+      ...prev,
+      settings,
+      currentBox: {
+        ...prev.currentBox,
+        name: `${settings.lensBrand || 'Contact lenses'} (6-Pack)`,
+      },
     }));
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 flex justify-center items-start py-0 sm:py-6 px-0 sm:px-4 font-sans antialiased text-slate-100 select-none">
-      {/* Phone Bezel Frame on Desktop / Full Screen on Mobile */}
-      <div className="w-full max-w-md bg-slate-950 sm:rounded-[42px] sm:border-8 sm:border-slate-800 sm:shadow-[0_0_50px_rgba(0,0,0,0.8)] sm:ring-1 sm:ring-slate-700/50 overflow-hidden flex flex-col min-h-screen sm:min-h-[880px] relative">
-        
-        {/* Android Top System Bar */}
-        <AndroidStatusBar />
+    <div className="mx-auto flex min-h-dvh w-full max-w-[30rem] flex-col">
+      <main className="flex-1 px-5 pt-[calc(env(safe-area-inset-top)+1.25rem)] pb-32">
+        {tab === 'today' && (
+          <div className="grid gap-10">
+            <div>
+              <p className="text-center text-[15px] text-ink-soft">{formatDate(today, 'long')}</p>
+              <Hero state={state} today={today} />
+              <TodayPrompt state={state} today={today} onLog={saveLog} onEdit={() => setSheetDate(today)} />
+            </div>
+            <Calendar state={state} today={today} onSelectDate={setSheetDate} />
+            <Supply state={state} onStartNewBox={startNewBox} onAdjustCount={adjustBoxCount} />
+          </div>
+        )}
+        {tab === 'pairs' && <PairsView state={state} />}
+        {tab === 'stats' && <StatsView state={state} today={today} />}
+        {tab === 'settings' && <SettingsView settings={state.settings} onSave={saveSettings} />}
+      </main>
 
-        {/* Application Navigation Header */}
-        <Navbar
-          currentBox={state.currentBox}
-          onTriggerNotification={() => setShowPushBanner(true)}
-          onOpenSettings={() => setShowSettings(true)}
-        />
-
-        {/* Scrollable Main Content Container */}
-        <main className="flex-1 overflow-y-auto pb-6 relative">
-          {/* Simulated Android Push Banner Prompt */}
-          <PushNotificationBanner
-            show={showPushBanner}
-            onDismiss={() => setShowPushBanner(false)}
-            onAnswerYesExisting={handleBannerYesExisting}
-            onAnswerYesNew={handleBannerYesNew}
-            onAnswerNo={handleBannerNo}
-            activePairName={activePair ? activePair.name : null}
-          />
-
-          {/* Active Contact Lens Tracking Session Card */}
-          <ActivePairCard
-            state={state}
-            onCheckinToday={() => setCheckinModalDate(getLocalDateString())}
-            onReplacePair={() => {
-              setCheckinModalDate(getLocalDateString());
-            }}
-          />
-
-          {/* Color Highlighted Calendar View (14 Days Green, 15-21 Orange, 22+ Red) */}
-          <CalendarView
-            state={state}
-            onSelectDate={(date) => setCheckinModalDate(date)}
-          />
-
-          {/* Box Inventory Tracker & Low Stock Alert Indicator */}
-          <BoxInventoryCard
-            box={state.currentBox}
-            onStartNewBox={handleStartNewBox}
-            reorderUrl={state.settings.reorderUrl}
-          />
-        </main>
-
-        {/* Android Bottom Gesture Bar */}
-        <div className="bg-slate-950 py-2.5 flex items-center justify-center border-t border-slate-900/80">
-          <div className="w-32 h-1 bg-slate-700/80 rounded-full" />
+      <nav
+        aria-label="Sections"
+        className="fixed inset-x-0 bottom-0 z-20 border-t border-foil bg-saline/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-sm"
+      >
+        <div className="mx-auto grid max-w-[30rem] grid-cols-4 px-2 py-2">
+          {TABS.map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setTab(id);
+                window.scrollTo(0, 0);
+              }}
+              aria-current={tab === id ? 'page' : undefined}
+              className={`flex flex-col items-center gap-0.5 rounded-2xl py-1.5 text-sm ${
+                tab === id ? 'font-bold text-ink' : 'text-ink-soft'
+              }`}
+            >
+              <span className={`grid h-8 w-16 place-items-center rounded-full ${tab === id ? 'bg-tint' : ''}`}>
+                <Icon className="size-[22px]" strokeWidth={tab === id ? 2.4 : 2} aria-hidden="true" />
+              </span>
+              {label}
+            </button>
+          ))}
         </div>
-      </div>
+      </nav>
 
-      {/* Interactive Daily Check-in Modal */}
-      <DailyCheckinModal
-        show={!!checkinModalDate}
-        onClose={() => setCheckinModalDate(null)}
-        targetDate={checkinModalDate}
+      <LogSheet
+        date={sheetDate}
+        today={today}
         state={state}
-        onSaveLog={handleSaveLog}
-      />
-
-      {/* Preferences & Schedule Settings Modal */}
-      <SettingsModal
-        show={showSettings}
-        onClose={() => setShowSettings(false)}
-        settings={state.settings}
-        onSaveSettings={handleSaveSettings}
+        onSave={saveLog}
+        onClear={clearLog}
+        onClose={() => setSheetDate(null)}
       />
     </div>
   );

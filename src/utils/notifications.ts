@@ -29,8 +29,8 @@ export async function scheduleNotification(hour: number, minute: number): Promis
   await LocalNotifications.schedule({
     notifications: [{
       id: NOTIFICATION_ID,
-      title: 'LensTracker',
-      body: 'Good morning! Are you wearing contact lenses today?',
+      title: 'Wearing lenses today?',
+      body: 'Tap to log it.',
       channelId: CHANNEL_ID,
       schedule: {
         on: { hour, minute },

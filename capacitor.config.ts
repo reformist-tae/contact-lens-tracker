@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.coolguy.app',
-  appName: 'Contact Lens Tracker',
+  appName: 'Fresh Pair',
   webDir: 'dist'
 };
 

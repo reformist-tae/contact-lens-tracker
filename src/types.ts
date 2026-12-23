@@ -7,7 +7,6 @@ export interface DailyLog {
 
 export interface PairSession {
   id: string;
-  name?: string;
   pairNumberInBox: number; // 1 to 6
   boxId: string;
   startDate: string; // YYYY-MM-DD
@@ -17,7 +16,7 @@ export interface PairSession {
 
 export interface BoxInventory {
   id: string;
-  name: string; // e.g. "Box #1 (Acuvue Oasys)"
+  name: string;
   totalPairs: number; // default 6
   remainingPairs: number; // 0 to 6
   openedDate: string; // YYYY-MM-DD
@@ -25,7 +24,7 @@ export interface BoxInventory {
 
 export interface AppSettings {
   recommendedDays: number; // default 14
-  extendedWearStart: number; // default 15
+  extendedWearStart: number; // always recommendedDays + 1
   extendedWearEnd: number; // default 21
   reminderTime: string; // e.g. "08:30"
   pushNotificationsEnabled: boolean;
@@ -43,4 +42,9 @@ export interface AppState {
   lastCheckinDate: string | null;
 }
 
-export type WearColor = 'green' | 'orange' | 'red' | 'none' | 'rest';
+export interface LogEntry {
+  date: string;
+  worn: boolean;
+  newPair: boolean;
+  notes?: string;
+}

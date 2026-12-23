@@ -1,1 +1,143 @@
 @import "tailwindcss";
+@import "@fontsource-variable/atkinson-hyperlegible-next";
+
+/*
+  Palette, named after the things in a lens wearer's bathroom cabinet.
+  Colour only ever means wear status. Everything else is ink on saline.
+*/
+@theme static {
+  --font-sans: "Atkinson Hyperlegible Next Variable", ui-sans-serif, system-ui, sans-serif;
+
+  --color-saline: #f1f5f6;   /* page ground */
+  --color-blister: #ffffff;  /* raised surfaces */
+  --color-ink: #10272f;      /* text, primary actions */
+  --color-ink-soft: #4a6069; /* secondary text */
+  --color-foil: #c5d1d6;     /* hairlines, sealed blister lids */
+  --color-tint: #d3e9f0;     /* the lens handling tint: selection */
+  --color-action: #10272f;   /* primary buttons, switches */
+  --color-on-action: #f1f5f6;
+
+  --color-fresh: #18774e;    /* within the recommended days */
+  --color-grace: #94590a;    /* past recommended, inside the limit */
+  --color-over: #b8372f;     /* past the limit */
+}
+
+/* Dark is the same cabinet at dusk: a soft twilight blue rather than black,
+   with the pale lens tint doing the job ink does in daylight. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-saline: #1b2733;
+    --color-blister: #263545;
+    --color-ink: #eef4f7;
+    --color-ink-soft: #a9bac8;
+    --color-foil: #3d4f62;
+    --color-tint: #2c5c78;
+    --color-action: #c6e8f3;
+    --color-on-action: #16212c;
+
+    --color-fresh: #5fe0a6;
+    --color-grace: #f5bd52;
+    --color-over: #ff8d80;
+
+    --wash-soft: 28%;
+    --wash-strong: 40%;
+  }
+}
+
+:root {
+  color-scheme: light dark;
+}
+
+html {
+  background: var(--color-saline);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: 17px;
+  line-height: 1.45;
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+button,
+a,
+label {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex min-h-13 items-center justify-center gap-2 rounded-2xl border-[1.5px] border-ink px-5 text-[17px] font-semibold text-ink transition-[background-color,transform] duration-100 active:scale-[0.98] disabled:opacity-40 disabled:active:scale-100;
+  }
+
+  .btn-primary {
+    @apply border-action bg-action text-on-action;
+  }
+
+  .btn-quiet {
+    @apply border-foil;
+  }
+
+  .link {
+    @apply inline-flex min-h-11 items-center gap-1.5 rounded-lg font-semibold text-ink underline decoration-foil decoration-2 underline-offset-4;
+  }
+
+  .field {
+    @apply min-h-13 w-full rounded-2xl border-[1.5px] border-foil bg-blister px-4 text-[17px] text-ink placeholder:text-ink-soft/70 focus:border-ink focus:outline-none;
+  }
+}
+
+/* Calendar bands and the wear bars mix status colour into the ground,
+   so they stay legible in both colour schemes. */
+.wash-fresh { background: color-mix(in oklab, var(--color-fresh) var(--wash-soft, 20%), var(--color-saline)); }
+.wash-grace { background: color-mix(in oklab, var(--color-grace) var(--wash-strong, 34%), var(--color-saline)); }
+.wash-over  { background: color-mix(in oklab, var(--color-over) var(--wash-strong, 34%), var(--color-saline)); }
+
+/* Bottom sheet */
+dialog.sheet[open] {
+  animation: sheet-up 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+dialog.sheet::backdrop {
+  background: rgb(6 20 26 / 0.55);
+  animation: fade-in 200ms ease-out;
+}
+
+@keyframes sheet-up {
+  from { transform: translateY(24%); opacity: 0; }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+}
+
+/* The day count ticks over when a day is logged. */
+.tick {
+  animation: tick 320ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes tick {
+  from { transform: translateY(0.06em) scale(0.94); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.sheet[open],
+  dialog.sheet::backdrop,
+  .tick {
+    animation: none;
+  }
+
+  .btn {
+    transition: none;
+  }
+}
